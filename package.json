@@ -1,0 +1,27 @@
+{
+  "name": "whiteroom-desktop",
+  "productName": "WhiteRoom",
+  "version": "1.0.0",
+  "description": "WhiteRoom для Windows: окно для сайта и обновления приложения",
+  "author": "dev-stack-cloud",
+  "private": true,
+  "type": "module",
+  "main": "src/main.js",
+  "site": "https://whiteroom01.vercel.app",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"tests/*.test.js\"",
+    "test:update": "node scripts/test-update.mjs",
+    "dist": "electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "electron": "45.8.3",
+    "electron-builder": "26.18.0"
+  }
+}

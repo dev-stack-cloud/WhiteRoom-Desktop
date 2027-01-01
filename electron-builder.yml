@@ -1,0 +1,43 @@
+appId: app.whiteroom.desktop
+productName: WhiteRoom
+directories:
+  output: release
+  buildResources: build
+files:
+  - src/**
+  - package.json
+electronLanguages: [ru, en-US]
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+
+nsis:
+  # Установка в один клик для текущего пользователя: права администратора не нужны, обновления ставятся тихо.
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  artifactName: WhiteRoom-Setup-${version}.${ext}
+  installerLanguages: [ru_RU, en_US]
+  # Удаление программы не стирает прогресс и вход.
+  deleteAppDataOnUninstall: false
+
+# Закрывает обходные пути запуска: приложение нельзя превратить в обычный Node или подменить его код.
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
+
+# Релиз создаётся черновиком. Пользователи увидят обновление только после кнопки Publish release на GitHub.
+publish:
+  provider: github
+  owner: dev-stack-cloud
+  repo: WhiteRoom-Desktop
+  releaseType: draft
