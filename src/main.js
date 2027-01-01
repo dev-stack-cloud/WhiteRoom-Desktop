@@ -19,9 +19,18 @@ const OFFLINE = 'data:text/html;charset=utf-8;base64,' + readFileSync(new URL('o
 
 app.enableSandbox();
 app.setAppUserModelId('app.whiteroom.desktop');
-nativeTheme.themeSource = 'dark';
+// Тему выбирают в настройках сайта, пункт «Системная» должен видеть настоящую тему Windows.
+nativeTheme.themeSource = 'system';
 
 let window = null;
+let frame = BACKGROUND;
+
+/** Цвет шапки приходит из <meta name="theme-color">. Кнопки окна на нём должны остаться заметными. */
+function overlay() {
+  const [red, green, blue] = [1, 3, 5].map((at) => parseInt(frame.slice(at, at + 2), 16));
+  const light = 0.299 * red + 0.587 * green + 0.114 * blue > 140;
+  return { color: '#00000000', symbolColor: light ? '#3f4b5e' : '#a3b0c2', height: BAR_HEIGHT - 1 };
+}
 
 /* ---------- Обновления приложения ---------- */
 
@@ -65,23 +74,28 @@ async function updateFromMenu() {
 
 /* ---------- Окно ---------- */
 
-const boundsFile = () => join(app.getPath('userData'), 'window.json');
+const isColor = (value) => /^#[0-9a-f]{6}$/i.test(value);
+const stateFile = () => join(app.getPath('userData'), 'window.json');
 
-function readBounds() {
+function savedState() {
   try {
-    const { x, y, width, height, maximized } = JSON.parse(readFileSync(boundsFile(), 'utf8'));
-    if (![x, y, width, height].every(Number.isInteger)) return null;
-    const { workArea } = screen.getDisplayMatching({ x, y, width, height });
-    // Второй монитор могли отключить: окно за краем экрана не открываем.
-    const visible = x < workArea.x + workArea.width - 80 && x + width > workArea.x + 80 && y >= workArea.y - 20 && y < workArea.y + workArea.height - 40;
-    return visible ? { x, y, width, height, maximized } : null;
+    const state = JSON.parse(readFileSync(stateFile(), 'utf8')) ?? {};
+    return { ...state, frame: isColor(state.frame) ? state.frame : undefined };
   } catch {
-    return null;
+    return {};
   }
 }
-function saveBounds() {
+function readBounds() {
+  const { x, y, width, height, maximized } = savedState();
+  if (![x, y, width, height].every(Number.isInteger)) return null;
+  const { workArea } = screen.getDisplayMatching({ x, y, width, height });
+  // Второй монитор могли отключить: окно за краем экрана не открываем.
+  const visible = x < workArea.x + workArea.width - 80 && x + width > workArea.x + 80 && y >= workArea.y - 20 && y < workArea.y + workArea.height - 40;
+  return visible ? { x, y, width, height, maximized } : null;
+}
+function saveState() {
   try {
-    writeFileSync(boundsFile(), JSON.stringify({ ...window.getNormalBounds(), maximized: window.isMaximized() }));
+    writeFileSync(stateFile(), JSON.stringify({ ...window.getNormalBounds(), maximized: window.isMaximized(), frame }));
   } catch (error) {
     console.error(error);
   }
@@ -102,12 +116,13 @@ function showOffline() {
 }
 
 function createWindow() {
+  frame = savedState().frame ?? BACKGROUND;
   const bounds = readBounds();
   window = new BrowserWindow({
     width: 1280, height: 840, ...bounds,
     minWidth: 380, minHeight: 560,
-    title: 'WhiteRoom', backgroundColor: BACKGROUND, show: false,
-    titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#a3b0c2', height: BAR_HEIGHT - 1 },
+    title: 'WhiteRoom', backgroundColor: frame, show: false,
+    titleBarStyle: 'hidden', titleBarOverlay: overlay(),
     webPreferences: {
       preload: join(import.meta.dirname, 'preload.cjs'),
       contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
@@ -116,7 +131,7 @@ function createWindow() {
   });
   if (bounds?.maximized) window.maximize();
   window.once('ready-to-show', () => window.show());
-  window.on('close', saveBounds);
+  window.on('close', saveState);
   window.on('closed', () => {
     clearInterval(retry);
     window = null;
@@ -129,6 +144,12 @@ function createWindow() {
   webContents.on('did-navigate', (_event, url, status) => {
     if (isSite(url, SITE) && status >= 400) showOffline();
     else if (isSite(url, SITE)) clearInterval(retry);
+  });
+  webContents.on('did-change-theme-color', (_event, color) => {
+    if (!isColor(color)) return;
+    frame = color;
+    window.setBackgroundColor(frame);
+    window.setTitleBarOverlay(overlay());
   });
   webContents.on('render-process-gone', (_event, { reason }) => {
     if (reason !== 'clean-exit') loadSite();

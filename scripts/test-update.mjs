@@ -75,7 +75,7 @@ const launch = async () => {
 };
 const panel = `const panel=document.querySelector('[aria-labelledby=desktop-title]');const text=panel?.innerText??'';const button=panel?.querySelector('button');`;
 const openProfile = async (app) => {
-  await app.js(`location.hash='#/profile'`);
+  await app.js(`location.hash='#/settings'`);
   await until('панель приложения', () => app.js(panel + `return text`));
 };
 
@@ -116,9 +116,9 @@ try {
     localStorage.setItem('sb-'+ref+'-auth-token',JSON.stringify({access_token:'a.b.c',refresh_token:'test',token_type:'bearer',expires_in:86400,expires_at:Math.floor(Date.now()/1000)+86400,user:{id:'${user}',email:'test@example.com',aud:'authenticated',app_metadata:{},user_metadata:{},created_at:'2027-01-01T00:00:00Z'}}));location.reload()`);
   await until('вход выполнен', () => app.js(`return !document.querySelector('.login')&&!!document.querySelector('main h1')`));
   await openProfile(app);
-  await app.js(`document.querySelector('input.switch').click()`);
-  const sound = await app.js(`await new Promise(r=>setTimeout(r,500));return document.querySelector('input.switch').checked`);
-  ok('версия видна в профиле', (await app.js(panel + 'return text')).includes(OLD));
+  await app.js(`document.querySelectorAll('input.switch').forEach((item)=>item.click())`);
+  const sound = await app.js(`await new Promise(r=>setTimeout(r,500));return [...document.querySelectorAll('input.switch')].map((item)=>item.checked).join()`);
+  ok('версия видна в настройках', (await app.js(panel + 'return text')).includes(OLD));
 
   console.log('\nПодменённый файл обновления');
   corrupt = true;
@@ -151,7 +151,7 @@ try {
   await until('главный экран без повторного входа', () => app.js(`return !document.querySelector('.login')&&!!document.querySelector('main h1')`));
   ok('вход сохранился', true);
   await openProfile(app);
-  const after = await app.js(panel + `return {text,sound:document.querySelector('input.switch').checked,account:document.body.innerText.includes('test@example.com')}`);
+  const after = await app.js(panel + `return {text,sound:[...document.querySelectorAll('input.switch')].map((item)=>item.checked).join(),account:document.body.innerText.includes('test@example.com')}`);
   ok('настройки и аккаунт сохранились', after.sound === sound && after.account);
   ok('показана новая версия', after.text.includes(NEW));
   ok('размер окна запоминается', existsSync(join(DATA, 'window.json')));
