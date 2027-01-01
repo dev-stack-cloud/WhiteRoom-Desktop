@@ -42,7 +42,7 @@ for (const [channel, run] of Object.entries({
   'desktop:check': () => updates.check(),
   'desktop:download': () => updates.download(),
   'desktop:install': () => updates.install(),
-  'desktop:menu': () => Menu.getApplicationMenu().popup({ window, x: 8, y: BAR_HEIGHT }),
+  'desktop:menu': () => { Menu.getApplicationMenu().popup({ window, x: 8, y: BAR_HEIGHT }); },
 }))
   ipcMain.handle(channel, (event) => {
     if (!isTrustedSender(event.senderFrame, SITE)) throw new Error('Команда отклонена');
