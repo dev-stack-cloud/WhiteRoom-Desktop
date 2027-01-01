@@ -28,6 +28,7 @@
 ## Грабли
 
 - «Can't open output file» при сборке: антивирус держит свежий exe. Повтори команду.
+- Не публикуй через `electron-builder --publish always`: файлы уходят параллельно, получаются два неполных черновика. В релизе должны быть exe, blockmap и `latest.yml`.
 - Не запускай `npx asar extract-file` в папке проекта: он перезапишет `package.json`.
 - `loadFile` в собранной программе не работает из-за защиты `grantFileProtocolExtraPrivileges: false`, поэтому `offline.html` открывается как `data:`.
 - Команда IPC не должна возвращать объекты Electron: их нельзя передать сайту.

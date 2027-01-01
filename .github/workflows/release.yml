@@ -29,8 +29,20 @@ jobs:
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       - run: npm ci
       - run: npm test
-      - name: Build the installer and attach it to a draft release
-        run: npx electron-builder --win --publish always
+      - name: Build the installer
+        run: npx electron-builder --win --publish never
+      # Загружает gh, а не electron-builder: тот шлёт файлы параллельно и создаёт два неполных черновика.
+      - name: Attach the files to a draft release
+        shell: bash
         env:
           # Встроенный токен GitHub действует только в этом запуске и в приложение не попадает.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          files=("release/WhiteRoom-Setup-$version.exe" "release/WhiteRoom-Setup-$version.exe.blockmap" release/latest.yml)
+          ls -l "${files[@]}"
+          case "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null || echo none)" in
+            none) gh release create "$GITHUB_REF_NAME" "${files[@]}" --draft --verify-tag --title "WhiteRoom $version" --notes "Скачай WhiteRoom-Setup-$version.exe и запусти. Установленное приложение обновится само по кнопке «Обновить»." ;;
+            true) gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber ;;
+            *) echo "Версия $version уже опубликована, подними номер"; exit 1 ;;
+          esac

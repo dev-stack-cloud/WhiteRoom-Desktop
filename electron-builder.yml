@@ -35,9 +35,8 @@ electronFuses:
   onlyLoadAppFromAsar: true
   grantFileProtocolExtraPrivileges: false
 
-# Релиз создаётся черновиком. Пользователи увидят обновление только после кнопки Publish release на GitHub.
+# Где приложение ищет обновления. Черновик релиза создаёт .github/workflows/release.yml.
 publish:
   provider: github
   owner: dev-stack-cloud
   repo: WhiteRoom-Desktop
-  releaseType: draft
