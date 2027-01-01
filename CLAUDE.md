@@ -28,6 +28,7 @@
 ## Грабли
 
 - «Can't open output file» при сборке: антивирус держит свежий exe. Повтори команду.
+- «Установлена последняя версия» сразу после публикации: GitHub несколько минут хранит старый ответ `/releases/latest`, причём для приложения (`Sec-Fetch-Site: none`) отдельно от curl. Подожди и проверь снова, код не меняй.
 - Не публикуй через `electron-builder --publish always`: файлы уходят параллельно, получаются два неполных черновика. В релизе должны быть exe, blockmap и `latest.yml`.
 - Не запускай `npx asar extract-file` в папке проекта: он перезапишет `package.json`.
 - `loadFile` в собранной программе не работает из-за защиты `grantFileProtocolExtraPrivileges: false`, поэтому `offline.html` открывается как `data:`.
