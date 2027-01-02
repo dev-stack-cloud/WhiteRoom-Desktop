@@ -13,5 +13,5 @@ export default {
   directories: { ...config.directories, output: `release/test/${version}` },
   nsis: { ...config.nsis, artifactName: 'WhiteRoom-Test-${version}.${ext}' },
   publish: { provider: 'generic', url: 'http://127.0.0.1:4398' },
-  extraMetadata: { name: 'whiteroom-desktop-test', productName: 'WhiteRoom Test', version, site: 'http://localhost:4399' },
+  extraMetadata: { name: 'whiteroom-desktop-test', productName: 'WhiteRoom Test', version, site: 'http://localhost:4399', appId: 'app.whiteroom.desktop.test', minuteMs: Number(process.env.TEST_MINUTE ?? 60_000) },
 };

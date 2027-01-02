@@ -23,5 +23,26 @@ export const isExternal = (value, origin) => parse(value)?.protocol === 'https:'
 /** Команды принимаются только от главной страницы сайта, не от вложенных рамок и чужих адресов. */
 export const isTrustedSender = (frame, origin) => Boolean(frame && frame.parent === null && isSite(frame.url, origin));
 
+/* Сайт удалённый, поэтому из его данных берутся только ожидаемые поля ожидаемого вида. */
+
+const LIMIT = 120;
+const isHour = (value) => Number.isInteger(value) && value >= 0 && value <= 24;
+
+/** Отчёт о дне: сделан ли блок, идёт ли таймер, что дальше. */
+export function readReport(value) {
+  const { day, done, focus, next, fresh } = value ?? {};
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || typeof done !== 'boolean' || typeof fresh !== 'boolean') throw new Error('Неверный отчёт');
+  if (![null, 'running', 'paused', 'ended'].includes(focus) || (next !== null && typeof next !== 'string')) throw new Error('Неверный отчёт');
+  return { day, done, focus, next: next && next.replace(/\s+/g, ' ').slice(0, LIMIT), fresh };
+}
+
+/** Настройки фоновой работы. Неизвестные поля отбрасываются. */
+export function readSettings(value) {
+  const patch = {};
+  for (const key of ['autostart', 'reminders', 'introduced']) if (typeof value?.[key] === 'boolean') patch[key] = value[key];
+  if (isHour(value?.from) && isHour(value?.to) && value.from < value.to) Object.assign(patch, { from: value.from, to: value.to });
+  return patch;
+}
+
 const PERMISSIONS = new Set(['screen-wake-lock', 'fullscreen', 'persistent-storage']);
 export const allowPermission = (permission, url, origin) => PERMISSIONS.has(permission) && isSite(url, origin);

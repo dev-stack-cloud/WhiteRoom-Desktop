@@ -5,7 +5,10 @@ directories:
   buildResources: build
 files:
   - src/**
+  - build/icon.ico
   - package.json
+  # Библиотека вызовов Windows: нужна только готовая часть, исходники не упаковываем.
+  - '!node_modules/koffi/{src,vendor,doc,lib/native}/**'
 electronLanguages: [ru, en-US]
 
 win:
@@ -24,6 +27,7 @@ nsis:
   installerLanguages: [ru_RU, en_US]
   # Удаление программы не стирает прогресс и вход.
   deleteAppDataOnUninstall: false
+  include: build/installer.nsh
 
 # Закрывает обходные пути запуска: приложение нельзя превратить в обычный Node или подменить его код.
 electronFuses:

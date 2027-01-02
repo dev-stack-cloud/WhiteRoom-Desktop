@@ -2,10 +2,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, screen, session, shell } from 'electron';
 import electronUpdater from 'electron-updater';
-import { allowPermission, isExternal, isSite, isTrustedSender, siteOrigin, treeWindowKey } from './policy.js';
+import { BACKGROUND_FLAG, createBackground } from './background.js';
+import { allowPermission, isExternal, isSite, isTrustedSender, readReport, readSettings, siteOrigin, treeWindowKey } from './policy.js';
 import { createUpdates } from './updates.js';
 
-const { site } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const { site, appId, minuteMs = 60_000 } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const SITE = siteOrigin(site);
 const HOME = SITE + '/';
 const BACKGROUND = '#07080b';
@@ -14,11 +15,12 @@ const BAR_HEIGHT = 44;
 const FIRST_CHECK_MS = 10_000;
 const CHECK_EVERY_MS = 4 * 3_600_000;
 const RETRY_MS = 5_000;
+const PROBE_MS = 25_000;
 // Из памяти, а не файлом: защита file:// в сборке не даёт открыть страницу из архива приложения.
 const OFFLINE = 'data:text/html;charset=utf-8;base64,' + readFileSync(new URL('offline.html', import.meta.url), 'base64');
 
 app.enableSandbox();
-app.setAppUserModelId('app.whiteroom.desktop');
+app.setAppUserModelId(appId);
 // Тему выбирают в настройках сайта, пункт «Системная» должен видеть настоящую тему Windows.
 nativeTheme.themeSource = 'system';
 
@@ -26,6 +28,7 @@ nativeTheme.themeSource = 'system';
 let window = null;
 const trees = new Set();
 let frame = BACKGROUND;
+let quitting = false;
 
 const siteWindows = () => [window, ...trees].filter((item) => item && !item.isDestroyed() && isSite(item.webContents.getURL(), SITE));
 /** Меню и сообщения относятся к окну, с которым человек работает. */
@@ -48,25 +51,74 @@ const updates = createUpdates({
   onChange(state) {
     if (window && !window.isDestroyed()) window.setProgressBar(state.phase === 'downloading' ? state.percent / 100 : -1);
     for (const item of siteWindows()) item.webContents.send('desktop:changed', state);
+    background.drawTray();
   },
 });
+
+/* ---------- Работа в фоне ---------- */
+
+/** Кто ждёт свежий отчёт от сайта, открытого без окна. */
+let waiting = null;
+
+const background = createBackground({
+  appId, minuteMs,
+  icon: join(app.getAppPath(), 'build', 'icon.ico'),
+  openWindow,
+  isFocused: () => BrowserWindow.getFocusedWindow() !== null,
+  probe,
+  updateFromMenu: () => void updateFromMenu(),
+  updateState: () => updates.get(),
+  onChange(state) {
+    for (const item of siteWindows()) item.webContents.send('desktop:background-changed', state);
+  },
+});
+
+/** Прогресс могли изменить на телефоне. Открытое окно знает об этом само, без окна сайт загружается невидимо и сразу закрывается. */
+async function probe() {
+  if (window) return null;
+  const hidden = new BrowserWindow(options(null));
+  try {
+    return await new Promise((resolve) => {
+      waiting = { contents: hidden.webContents, resolve };
+      setTimeout(resolve, PROBE_MS, null);
+      hidden.loadURL(HOME).catch(() => resolve(null));
+    });
+  } finally {
+    waiting = null;
+    hidden.destroy();
+  }
+}
+
+function takeReport(sender, value) {
+  const report = readReport(value);
+  // Невидимая страница сначала показывает старые данные: ждём, пока она обменяется с облаком.
+  if (waiting?.contents === sender) { if (report.fresh) waiting.resolve(report); }
+  else background.report(report);
+}
 
 for (const [channel, run] of Object.entries({
   'desktop:state': () => updates.get(),
   'desktop:check': () => updates.check(),
   'desktop:download': () => updates.download(),
   'desktop:install': () => updates.install(),
+  'desktop:background': () => background.get(),
+  'desktop:background-set': (_sender, patch) => background.set(readSettings(patch)),
+  'desktop:report': takeReport,
   'desktop:menu': (sender) => { Menu.getApplicationMenu().popup({ window: BrowserWindow.fromWebContents(sender), x: 8, y: BAR_HEIGHT }); },
 }))
-  ipcMain.handle(channel, (event) => {
+  ipcMain.handle(channel, (event, value) => {
     if (!isTrustedSender(event.senderFrame, SITE)) throw new Error('Команда отклонена');
-    return run(event.sender);
+    return run(event.sender, value);
   });
 
 /** Запасной путь через меню: работает, даже если сайт не открылся. */
 async function updateFromMenu() {
-  const ask = async (message, detail, ...buttons) =>
-    (await dialog.showMessageBox(activeWindow(), { type: 'info', title: 'WhiteRoom', message, detail, buttons, defaultId: 0, cancelId: buttons.length - 1, noLink: true })).response === 0;
+  const ask = async (message, detail, ...buttons) => {
+    const box = { type: 'info', title: 'WhiteRoom', message, detail, buttons, defaultId: 0, cancelId: buttons.length - 1, noLink: true };
+    // Из меню у часов окна может не быть.
+    const owner = activeWindow();
+    return (await (owner ? dialog.showMessageBox(owner, box) : dialog.showMessageBox(box))).response === 0;
+  };
   let state = await updates.check();
   if (state.phase === 'available' && (await ask(`Вышла версия ${state.next}`, `Сейчас установлена ${state.version}.`, 'Скачать', 'Позже')))
     state = await updates.download();
@@ -172,9 +224,23 @@ function createWindow() {
   const bounds = readBounds(saved);
   window = new BrowserWindow(options(bounds));
   prepare(window, bounds);
+  window.on('close', (event) => {
+    if (quitting || !background.stays()) return;
+    if (background.studying()) {
+      event.preventDefault();
+      window.hide();
+    }
+    background.closed();
+  });
+  // Windows завершает работу: окно с идущим блоком не должно её задерживать.
+  window.on('session-end', () => {
+    quitting = true;
+    background.save();
+  });
   window.on('closed', () => {
     clearInterval(retry);
     window = null;
+    background.detach();
   });
   const { webContents } = window;
   webContents.on('did-fail-load', (_event, code, _text, url, isMainFrame) => {
@@ -189,6 +255,13 @@ function createWindow() {
     if (reason !== 'clean-exit') loadSite();
   });
   loadSite();
+}
+
+function openWindow() {
+  if (!window) return createWindow();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
 }
 
 /** Место второго окна: где его оставили, а впервые чуть в стороне от главного. */
@@ -275,17 +348,22 @@ function buildMenu() {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => {
-    if (!window) return;
-    if (window.isMinimized()) window.restore();
-    window.focus();
+  app.on('second-instance', (_event, argv) => {
+    if (!argv.includes(BACKGROUND_FLAG)) openWindow();
   });
-  app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', () => {
+    quitting = true;
+    background.save();
+  });
+  app.on('window-all-closed', () => {
+    if (quitting || !background.stays()) app.quit();
+  });
   void app.whenReady().then(() => {
     session.defaultSession.setPermissionRequestHandler((_contents, permission, answer, details) => answer(allowPermission(permission, details.requestingUrl, SITE)));
     session.defaultSession.setPermissionCheckHandler((_contents, permission, origin) => allowPermission(permission, origin, SITE));
     buildMenu();
-    createWindow();
+    void background.start().catch((error) => console.error(error));
+    if (!process.argv.includes(BACKGROUND_FLAG)) createWindow();
     setTimeout(() => void updates.check(), FIRST_CHECK_MS);
     setInterval(() => void updates.check(), CHECK_EVERY_MS);
   });

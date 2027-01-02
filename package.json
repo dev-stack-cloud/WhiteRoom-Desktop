@@ -8,6 +8,7 @@
   "type": "module",
   "main": "src/main.js",
   "site": "https://whiteroom01.vercel.app",
+  "appId": "app.whiteroom.desktop",
   "engines": {
     "node": ">=24"
   },
@@ -18,7 +19,8 @@
     "dist": "electron-builder --win --publish never"
   },
   "dependencies": {
-    "electron-updater": "6.8.11"
+    "electron-updater": "6.8.11",
+    "koffi": "3.6.0"
   },
   "devDependencies": {
     "electron": "45.8.3",

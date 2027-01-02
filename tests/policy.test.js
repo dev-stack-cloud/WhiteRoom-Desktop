@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowPermission, isExternal, isSite, isTrustedSender, siteOrigin, treeWindowKey } from '../src/policy.js';
+import { readReport, readSettings, allowPermission, isExternal, isSite, isTrustedSender, siteOrigin, treeWindowKey } from '../src/policy.js';
 
 const SITE = 'https://whiteroom01.vercel.app';
 
@@ -41,4 +41,15 @@ test('разрешения выдаются по списку', () => {
   assert.ok(allowPermission('screen-wake-lock', SITE + '/', SITE));
   for (const name of ['media', 'geolocation', 'notifications', 'openExternal', 'hid']) assert.equal(allowPermission(name, SITE + '/', SITE), false, name);
   assert.equal(allowPermission('fullscreen', 'https://evil.example/', SITE), false);
+});
+
+test('из отчёта и настроек берутся только проверенные поля', () => {
+  const report = { day: '2027-01-02', done: false, focus: 'running', next: ' Рациональные\n числа ', fresh: true };
+  assert.deepEqual(readReport({ ...report, extra: 1 }), { ...report, next: ' Рациональные числа ' });
+  assert.equal(readReport({ ...report, next: 'x'.repeat(5_000) }).next.length, 120);
+  for (const bad of [null, {}, { ...report, day: 'завтра' }, { ...report, done: 1 }, { ...report, focus: 'x' }, { ...report, next: {} }, { ...report, fresh: undefined }])
+    assert.throws(() => readReport(bad));
+  assert.deepEqual(readSettings({ autostart: false, reminders: true, quietDay: 'x', autostartSet: false }), { autostart: false, reminders: true });
+  assert.deepEqual(readSettings({ from: 9, to: 22 }), { from: 9, to: 22 });
+  for (const bad of [null, { from: 22, to: 9 }, { from: 1.5, to: 3 }, { from: 9 }, { autostart: 'yes' }]) assert.deepEqual(readSettings(bad), {});
 });
