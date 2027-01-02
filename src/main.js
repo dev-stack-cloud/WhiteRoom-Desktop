@@ -26,11 +26,12 @@ nativeTheme.themeSource = 'system';
 
 /** Главное окно. Окна с деревом открывает сайт, они закрываются вместе с главным. */
 let window = null;
-const trees = new Set();
+/** Окно с деревом и адрес, с которым его открыли: пока страница грузится, своего адреса у окна ещё нет. */
+const trees = new Map();
 let frame = BACKGROUND;
 let quitting = false;
 
-const siteWindows = () => [window, ...trees].filter((item) => item && !item.isDestroyed() && isSite(item.webContents.getURL(), SITE));
+const siteWindows = () => [window, ...trees.keys()].filter((item) => item && !item.isDestroyed() && isSite(item.webContents.getURL(), SITE));
 /** Меню и сообщения относятся к окну, с которым человек работает. */
 const activeWindow = () => BrowserWindow.getFocusedWindow() ?? window;
 
@@ -275,7 +276,7 @@ function treeBounds() {
 /** Дерево с теми же ветками второй раз не открываем, а показываем уже открытое. */
 function openTree(url) {
   const key = treeWindowKey(url, SITE);
-  const open = [...trees].find((item) => treeWindowKey(item.webContents.getURL(), SITE) === key);
+  const [open] = [...trees].find(([item, first]) => treeWindowKey(item.webContents.getURL() || first, SITE) === key) ?? [];
   if (!open) return { action: 'allow', overrideBrowserWindowOptions: options(treeBounds()) };
   if (open.isMinimized()) open.restore();
   open.focus();
@@ -304,9 +305,9 @@ app.on('web-contents-created', (_event, contents) => {
     openOutside(url);
     return { action: 'deny' };
   });
-  contents.on('did-create-window', (item) => {
+  contents.on('did-create-window', (item, details) => {
     const bounds = treeBounds();
-    trees.add(item);
+    trees.set(item, details.url);
     item.on('closed', () => trees.delete(item));
     prepare(item, bounds);
   });

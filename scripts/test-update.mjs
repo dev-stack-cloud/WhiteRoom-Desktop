@@ -1,6 +1,7 @@
 /**
  * Проверка установки и обновления на настоящей Windows: npm run test:update
- * Ставит «WhiteRoom Test» 1.0.0, обновляет до 1.0.1 кнопкой на сайте, проверяет данные и удаляет всё за собой.
+ * Ставит «WhiteRoom Test» 1.0.0, обновляет до 1.0.1 кнопкой на сайте, проверяет данные, работу в фоне и удаляет всё за собой.
+ * Во время проверки не открывай игры и видео на весь экран: программа при них молчит, и уведомление не придёт.
  * Перед запуском собери обе версии и подними сайт на http://localhost:4399, порядок описан в README.md.
  */
 import { execFileSync, spawn } from 'node:child_process';
@@ -9,7 +10,7 @@ import { createServer } from 'node:http';
 import { basename, join } from 'node:path';
 
 const ROOT = join(import.meta.dirname, '..');
-const OLD = '1.0.0', NEW = '1.0.1', NAME = 'WhiteRoom Test', PORT = 9333;
+const OLD = '1.0.0', NEW = '1.0.1', NAME = 'WhiteRoom Test', APP_ID = 'app.whiteroom.desktop.test', PORT = 9333;
 const INSTALL = join(process.env.LOCALAPPDATA, 'Programs', 'whiteroom-desktop-test');
 const EXE = join(INSTALL, NAME + '.exe');
 const DATA = join(process.env.APPDATA, NAME);
@@ -69,10 +70,21 @@ async function connect() {
   };
   return { js, send, close: () => socket.close() };
 }
+const start = (...args) => spawn(EXE, [`--remote-debugging-port=${PORT}`, ...args], { detached: true, stdio: 'ignore' }).unref();
 const launch = async () => {
-  spawn(EXE, [`--remote-debugging-port=${PORT}`], { detached: true, stdio: 'ignore' }).unref();
+  start();
   return connect();
 };
+const targets = async () => (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).filter((target) => target.type === 'page');
+const closeWindow = () => powershell(`Get-Process | Where-Object { $_.Path -eq '${EXE}' -and $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }`);
+const windows = () => Number(powershell(`@(Get-Process | Where-Object { $_.Path -eq '${EXE}' -and $_.MainWindowHandle -ne 0 }).Count`));
+const autostart = () => powershell(`(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').'${APP_ID}'`);
+/** Уведомления, которые Windows хранит в центре уведомлений. */
+const toasts = () => powershell(`[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]; [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('${APP_ID}') | ForEach-Object { $_.Content.InnerText }`);
+const clearToasts = () => powershell(`[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]; [Windows.UI.Notifications.ToastNotificationManager]::History.Clear('${APP_ID}')`);
+/** Сдвигает мышь на точку и обратно: программа напоминает, только когда человек за компьютером. */
+const touchMouse = () => powershell(`Add-Type -Name Mouse -Namespace Test -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, System.IntPtr e);'; [Test.Mouse]::mouse_event(1, 1, 0, 0, [IntPtr]::Zero); [Test.Mouse]::mouse_event(1, -1, 0, 0, [IntPtr]::Zero)`);
+const SWITCHES = `[...document.querySelectorAll('section:not([aria-labelledby=background-title]) input.switch')]`;
 const panel = `const panel=document.querySelector('[aria-labelledby=desktop-title]');const text=panel?.innerText??'';const button=panel?.querySelector('button');`;
 const openProfile = async (app) => {
   await app.js(`location.hash='#/settings'`);
@@ -116,14 +128,15 @@ try {
     localStorage.setItem('sb-'+ref+'-auth-token',JSON.stringify({access_token:'a.b.c',refresh_token:'test',token_type:'bearer',expires_in:86400,expires_at:Math.floor(Date.now()/1000)+86400,user:{id:'${user}',email:'test@example.com',aud:'authenticated',app_metadata:{},user_metadata:{},created_at:'2027-01-01T00:00:00Z'}}));location.reload()`);
   await until('вход выполнен', () => app.js(`return !document.querySelector('.login')&&!!document.querySelector('main h1')`));
   await openProfile(app);
-  await app.js(`document.querySelectorAll('input.switch').forEach((item)=>item.click())`);
-  const sound = await app.js(`await new Promise(r=>setTimeout(r,500));return [...document.querySelectorAll('input.switch')].map((item)=>item.checked).join()`);
+  await app.js(SWITCHES + `.forEach((item)=>item.click())`);
+  const sound = await app.js(`await new Promise(r=>setTimeout(r,500));return ${SWITCHES}.map((item)=>item.checked).join()`);
   ok('версия видна в настройках', (await app.js(panel + 'return text')).includes(OLD));
 
-  const targets = async () => (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).filter((target) => target.type === 'page');
   const openTree = () => app.js(`window.open('/#/map/M')`);
   await openTree();
   const tree = await until('второе окно', async () => (await targets()).find((target) => target.url.endsWith('/#/map/M')));
+  // В 1.0.1 и старше два нажатия подряд открывали два окна, поэтому старой версии даём загрузить первое.
+  await wait(1500);
   await openTree();
   await wait(700);
   ok('дерево открывается вторым окном, и только одним', (await targets()).length === 2);
@@ -156,25 +169,93 @@ try {
   console.log('\nДанные после обновления');
   await wait(3000);
   app.close();
-  powershell(`Get-Process | Where-Object { $_.Path -eq '${EXE}' -and $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }`);
-  await until('закрытие окна', () => processes() === 0);
+  ok('автозапуск включён', autostart() === `"${EXE}" --background`, autostart());
+  closeWindow();
+  await until('закрытие окна', () => windows() === 0);
+  await wait(1500);
+  ok('без окна программа остаётся у часов', processes() > 0);
+  stop();
+  await until('остановка', () => processes() === 0);
   app = await launch();
   await until('главный экран без повторного входа', () => app.js(`return !document.querySelector('.login')&&!!document.querySelector('main h1')`));
   ok('вход сохранился', true);
   await openProfile(app);
-  const after = await app.js(panel + `return {text,sound:[...document.querySelectorAll('input.switch')].map((item)=>item.checked).join(),account:document.body.innerText.includes('test@example.com')}`);
+  const after = await app.js(panel + `return {text,sound:${SWITCHES}.map((item)=>item.checked).join(),account:document.body.innerText.includes('test@example.com')}`);
   ok('настройки и аккаунт сохранились', after.sound === sound && after.account);
   ok('показана новая версия', after.text.includes(NEW));
   ok('размер окна запоминается', existsSync(join(DATA, 'window.json')));
+
+  console.log('\nРабота в фоне');
+  const bridge = await app.js(`return Object.keys(window.whiteroomDesktop).sort().join()`);
+  ok('мост новой версии', bridge === 'api,check,download,getBackground,getState,install,menu,onBackground,onState,report,setBackground', bridge);
+  ok('чужие поля в настройках не принимаются', (await app.js(`const s=await whiteroomDesktop.setBackground({quietDay:'2027-01-01',from:30,to:5,extra:1});return [s.from,s.to,s.extra].join()`)) === '10,21,');
+  ok('неверный отчёт отклоняется', (await app.js(`return whiteroomDesktop.report({day:'x'}).then(()=>false,()=>true)`)) === true);
+  await app.js(`window.open('/#/map/M');window.open('/#/map/M')`);
+  await wait(2500);
+  ok('два быстрых нажатия открывают одно дерево', (await targets()).length === 2, `окон ${(await targets()).length}`);
+  await app.js(`await whiteroomDesktop.setBackground({from:0,to:24})`);
+  clearToasts();
   app.close();
+  // Сначала закроется дерево, оно сверху, потом главное окно.
+  await until('окна закрыты', async () => { closeWindow(); return (await targets()).length === 0; });
+  const reminder = await until('напоминание', () => { touchMouse(); return /Время для одного блока[^]*?числа\./.exec(toasts())?.[0]; }, 60_000);
+  ok('напоминание пришло без окна', /Следующий шаг/.test(reminder), reminder.replace(/\s+/g, ' '));
+  await until('невидимая страница закрыта', async () => (await targets()).length === 0);
+  ok('после проверки прогресса страница закрыта', processes() > 0);
+  clearToasts();
+  const hidden = await until('вторая проверка прогресса', async () => { touchMouse(); return (await targets()).length === 1 && connect(); }, 60_000);
+  const today = { done: false, focus: null, next: 'Рациональные числа', fresh: true, day: new Date().toLocaleDateString('sv') };
+  // Страница закрывается сразу после отчёта и ответить уже не успевает.
+  await Promise.race([hidden.js(`void whiteroomDesktop.report(${JSON.stringify({ ...today, done: true })})`), wait(1500)]);
+  hidden.close();
+  await until('невидимая страница закрыта', async () => (await targets()).length === 0);
+  await wait(1000);
+  ok('занятие с телефона отменяет напоминание', !toasts().includes('Время для'));
+
+  start();
+  app = await connect();
+  await until('окно', () => windows() > 0);
+  ok('повторный запуск открывает окно', true);
+  await until('главный экран', () => app.js(`return !!document.querySelector('main h1')`));
+  await wait(1000);
+  await app.js(`await whiteroomDesktop.report(${JSON.stringify({ ...today, focus: 'running' })})`);
+  closeWindow();
+  await until('окно спрятано', () => windows() === 0);
+  ok('окно с идущим блоком прячется, таймер работает', (await targets()).length === 1);
+  await app.js(`await whiteroomDesktop.report(${JSON.stringify({ ...today, focus: 'ended' })})`);
+  await until('сообщение о конце блока', () => toasts().includes('Блок закончен'));
+  ok('о конце блока сообщает уведомление', true);
+  start();
+  await until('окно вернулось', () => windows() > 0);
+  await app.js(`await whiteroomDesktop.setBackground({autostart:false,reminders:false})`);
+  ok('автозапуск выключается', autostart() === '');
+  app.close();
+  closeWindow();
+  await until('полное закрытие', () => processes() === 0);
+  ok('с обоими выключателями закрывается вместе с окном', true);
+  app = await launch();
+  await until('мост', () => app.js(`return !!window.whiteroomDesktop`));
+  ok('выключенный автозапуск сам не возвращается', (await app.js(`return (await whiteroomDesktop.getBackground()).autostart`)) === false && autostart() === '');
+  await app.js(`await whiteroomDesktop.setBackground({autostart:true,reminders:false})`);
+  app.close();
+  stop();
+  await until('остановка', () => processes() === 0);
+  start('--background');
+  await until('запуск без окна', () => processes() > 0);
+  await wait(3000);
+  ok('при входе в Windows окно не открывается', (await targets()).length === 0 && windows() === 0);
+  const memory = Number(powershell(`[math]::Round((Get-Process | Where-Object Path -eq '${EXE}' | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB)`));
+  console.log(`     память в фоне: ${memory} МБ`);
 } catch (error) {
   failed++;
   console.log('СБОЙ', error.message);
 } finally {
   feed.closeAllConnections();
   feed.close();
+  clearToasts();
   if (!process.env.KEEP) cleanup();
   ok('проверочная программа удалена', Boolean(process.env.KEEP) || !existsSync(INSTALL));
+  ok('запись автозапуска удалена вместе с ней', Boolean(process.env.KEEP) || autostart() === '');
   console.log(failed ? `\nИтог: сбоев ${failed}` : '\nИтог: все проверки пройдены');
   process.exit(failed ? 1 : 0);
 }
