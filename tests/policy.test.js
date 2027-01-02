@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowPermission, isExternal, isSite, isTrustedSender, siteOrigin } from '../src/policy.js';
+import { allowPermission, isExternal, isSite, isTrustedSender, siteOrigin, treeWindowKey } from '../src/policy.js';
 
 const SITE = 'https://whiteroom01.vercel.app';
 
@@ -14,6 +14,13 @@ test('похожие адреса не считаются сайтом', () => {
   assert.ok(isSite(SITE + '/#/tree', SITE));
   for (const url of ['https://whiteroom01.vercel.app.evil.example/', 'https://whiteroom01.vercel.app@evil.example/', 'http://whiteroom01.vercel.app/', 'https://x.whiteroom01.vercel.app/', 'file:///whiteroom01.vercel.app', 'about:blank'])
     assert.equal(isSite(url, SITE), false, url);
+});
+
+test('второе окно только для дерева на сайте', () => {
+  assert.equal(treeWindowKey(SITE + '/#/map', SITE), '#/map');
+  assert.equal(treeWindowKey(SITE + '/#/map/MF?node=M10', SITE), '#/map/MF');
+  for (const url of [SITE + '/', SITE + '/#/tree', SITE + '/#/mapx', SITE + '/#/map/../x', SITE + '/map', 'https://evil.example/#/map', 'about:blank#/map', 'мусор'])
+    assert.equal(treeWindowKey(url, SITE), null, url);
 });
 
 test('в браузер уходят только веб-ссылки', () => {

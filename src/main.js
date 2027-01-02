@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, screen, session, shell } from 'electron';
 import electronUpdater from 'electron-updater';
-import { allowPermission, isExternal, isSite, isTrustedSender, siteOrigin } from './policy.js';
+import { allowPermission, isExternal, isSite, isTrustedSender, siteOrigin, treeWindowKey } from './policy.js';
 import { createUpdates } from './updates.js';
 
 const { site } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -22,8 +22,14 @@ app.setAppUserModelId('app.whiteroom.desktop');
 // Тему выбирают в настройках сайта, пункт «Системная» должен видеть настоящую тему Windows.
 nativeTheme.themeSource = 'system';
 
+/** Главное окно. Окна с деревом открывает сайт, они закрываются вместе с главным. */
 let window = null;
+const trees = new Set();
 let frame = BACKGROUND;
+
+const siteWindows = () => [window, ...trees].filter((item) => item && !item.isDestroyed() && isSite(item.webContents.getURL(), SITE));
+/** Меню и сообщения относятся к окну, с которым человек работает. */
+const activeWindow = () => BrowserWindow.getFocusedWindow() ?? window;
 
 /** Цвет шапки приходит из <meta name="theme-color">. Кнопки окна на нём должны остаться заметными. */
 function overlay() {
@@ -40,9 +46,8 @@ const updates = createUpdates({
   enabled: app.isPackaged,
   log: (error) => console.error(error),
   onChange(state) {
-    if (!window || window.isDestroyed()) return;
-    window.setProgressBar(state.phase === 'downloading' ? state.percent / 100 : -1);
-    if (isSite(window.webContents.getURL(), SITE)) window.webContents.send('desktop:changed', state);
+    if (window && !window.isDestroyed()) window.setProgressBar(state.phase === 'downloading' ? state.percent / 100 : -1);
+    for (const item of siteWindows()) item.webContents.send('desktop:changed', state);
   },
 });
 
@@ -51,17 +56,17 @@ for (const [channel, run] of Object.entries({
   'desktop:check': () => updates.check(),
   'desktop:download': () => updates.download(),
   'desktop:install': () => updates.install(),
-  'desktop:menu': () => { Menu.getApplicationMenu().popup({ window, x: 8, y: BAR_HEIGHT }); },
+  'desktop:menu': (sender) => { Menu.getApplicationMenu().popup({ window: BrowserWindow.fromWebContents(sender), x: 8, y: BAR_HEIGHT }); },
 }))
   ipcMain.handle(channel, (event) => {
     if (!isTrustedSender(event.senderFrame, SITE)) throw new Error('Команда отклонена');
-    return run();
+    return run(event.sender);
   });
 
 /** Запасной путь через меню: работает, даже если сайт не открылся. */
 async function updateFromMenu() {
   const ask = async (message, detail, ...buttons) =>
-    (await dialog.showMessageBox(window, { type: 'info', title: 'WhiteRoom', message, detail, buttons, defaultId: 0, cancelId: buttons.length - 1, noLink: true })).response === 0;
+    (await dialog.showMessageBox(activeWindow(), { type: 'info', title: 'WhiteRoom', message, detail, buttons, defaultId: 0, cancelId: buttons.length - 1, noLink: true })).response === 0;
   let state = await updates.check();
   if (state.phase === 'available' && (await ask(`Вышла версия ${state.next}`, `Сейчас установлена ${state.version}.`, 'Скачать', 'Позже')))
     state = await updates.download();
@@ -85,17 +90,19 @@ function savedState() {
     return {};
   }
 }
-function readBounds() {
-  const { x, y, width, height, maximized } = savedState();
+function readBounds({ x, y, width, height, maximized } = {}) {
   if (![x, y, width, height].every(Number.isInteger)) return null;
   const { workArea } = screen.getDisplayMatching({ x, y, width, height });
   // Второй монитор могли отключить: окно за краем экрана не открываем.
   const visible = x < workArea.x + workArea.width - 80 && x + width > workArea.x + 80 && y >= workArea.y - 20 && y < workArea.y + workArea.height - 40;
   return visible ? { x, y, width, height, maximized } : null;
 }
-function saveState() {
+function saveState(item, grown) {
+  const { x, y, width, height } = item.getNormalBounds();
+  const place = { x, y, width: width - grown.width, height: height - grown.height, maximized: item.isMaximized() };
+  const old = savedState();
   try {
-    writeFileSync(stateFile(), JSON.stringify({ ...window.getNormalBounds(), maximized: window.isMaximized(), frame }));
+    writeFileSync(stateFile(), JSON.stringify(item === window ? { ...place, tree: old.tree, frame } : { ...old, tree: place, frame }));
   } catch (error) {
     console.error(error);
   }
@@ -115,23 +122,56 @@ function showOffline() {
   }, RETRY_MS);
 }
 
-function createWindow() {
-  frame = savedState().frame ?? BACKGROUND;
-  const bounds = readBounds();
-  window = new BrowserWindow({
-    width: 1280, height: 840, ...bounds,
-    minWidth: 380, minHeight: 560,
-    title: 'WhiteRoom', backgroundColor: frame, show: false,
-    titleBarStyle: 'hidden', titleBarOverlay: overlay(),
-    webPreferences: {
-      preload: join(import.meta.dirname, 'preload.cjs'),
-      contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
-      webviewTag: false, devTools: !app.isPackaged, spellcheck: false,
-    },
+const options = (bounds) => ({
+  width: 1280, height: 840, ...bounds,
+  minWidth: 380, minHeight: 560,
+  title: 'WhiteRoom', backgroundColor: frame, show: false,
+  titleBarStyle: 'hidden', titleBarOverlay: overlay(),
+  webPreferences: {
+    preload: join(import.meta.dirname, 'preload.cjs'),
+    contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
+    webviewTag: false, devTools: !app.isPackaged, spellcheck: false,
+  },
+});
+
+/** Общее для главного окна и окон с деревом: показ, цвет рамки, место на экране, меню правой кнопки. */
+function prepare(item, bounds) {
+  // При масштабе Windows 125% окно выходит на пару пикселей больше заказанного. Без поправки оно росло бы с каждым запуском.
+  const actual = item.getNormalBounds();
+  const grown = bounds ? { width: actual.width - bounds.width, height: actual.height - bounds.height } : { width: 0, height: 0 };
+  if (bounds?.maximized) item.maximize();
+  item.once('ready-to-show', () => item.show());
+  const save = () => saveState(item, grown);
+  item.on('close', save);
+  // Вместе с главным окном Electron уничтожает дерево без события close.
+  if (item !== window && window) {
+    const main = window;
+    main.on('close', save);
+    item.on('closed', () => main.off('close', save));
+  }
+  const { webContents } = item;
+  webContents.on('did-change-theme-color', (_event, color) => {
+    if (!isColor(color)) return;
+    frame = color;
+    item.setBackgroundColor(frame);
+    item.setTitleBarOverlay(overlay());
   });
-  if (bounds?.maximized) window.maximize();
-  window.once('ready-to-show', () => window.show());
-  window.on('close', saveState);
+  webContents.on('context-menu', (_event, { isEditable, selectionText, editFlags }) => {
+    if (!isEditable && !selectionText.trim()) return;
+    Menu.buildFromTemplate([
+      ...(isEditable ? [{ role: 'cut', label: 'Вырезать', enabled: editFlags.canCut }] : []),
+      { role: 'copy', label: 'Копировать', enabled: editFlags.canCopy },
+      ...(isEditable ? [{ role: 'paste', label: 'Вставить', enabled: editFlags.canPaste }] : []),
+    ]).popup({ window: item });
+  });
+}
+
+function createWindow() {
+  const saved = savedState();
+  frame = saved.frame ?? BACKGROUND;
+  const bounds = readBounds(saved);
+  window = new BrowserWindow(options(bounds));
+  prepare(window, bounds);
   window.on('closed', () => {
     clearInterval(retry);
     window = null;
@@ -145,24 +185,28 @@ function createWindow() {
     if (isSite(url, SITE) && status >= 400) showOffline();
     else if (isSite(url, SITE)) clearInterval(retry);
   });
-  webContents.on('did-change-theme-color', (_event, color) => {
-    if (!isColor(color)) return;
-    frame = color;
-    window.setBackgroundColor(frame);
-    window.setTitleBarOverlay(overlay());
-  });
   webContents.on('render-process-gone', (_event, { reason }) => {
     if (reason !== 'clean-exit') loadSite();
   });
-  webContents.on('context-menu', (_event, { isEditable, selectionText, editFlags }) => {
-    if (!isEditable && !selectionText.trim()) return;
-    Menu.buildFromTemplate([
-      ...(isEditable ? [{ role: 'cut', label: 'Вырезать', enabled: editFlags.canCut }] : []),
-      { role: 'copy', label: 'Копировать', enabled: editFlags.canCopy },
-      ...(isEditable ? [{ role: 'paste', label: 'Вставить', enabled: editFlags.canPaste }] : []),
-    ]).popup({ window });
-  });
   loadSite();
+}
+
+/** Место второго окна: где его оставили, а впервые чуть в стороне от главного. */
+function treeBounds() {
+  const saved = readBounds(savedState().tree);
+  if (saved || !window) return saved;
+  const { x, y, width, height } = window.getNormalBounds();
+  return readBounds({ x: x + 48, y: y + 48, width, height });
+}
+
+/** Дерево с теми же ветками второй раз не открываем, а показываем уже открытое. */
+function openTree(url) {
+  const key = treeWindowKey(url, SITE);
+  const open = [...trees].find((item) => treeWindowKey(item.webContents.getURL(), SITE) === key);
+  if (!open) return { action: 'allow', overrideBrowserWindowOptions: options(treeBounds()) };
+  if (open.isMinimized()) open.restore();
+  open.focus();
+  return { action: 'deny' };
 }
 
 /** Окно показывает только сайт. Остальные ссылки открывает обычный браузер. */
@@ -183,14 +227,21 @@ app.on('web-contents-created', (_event, contents) => {
   });
   contents.on('will-attach-webview', (event) => event.preventDefault());
   contents.setWindowOpenHandler(({ url }) => {
+    if (treeWindowKey(url, SITE) && isSite(contents.getURL(), SITE)) return openTree(url);
     openOutside(url);
     return { action: 'deny' };
+  });
+  contents.on('did-create-window', (item) => {
+    const bounds = treeBounds();
+    trees.add(item);
+    item.on('closed', () => trees.delete(item));
+    prepare(item, bounds);
   });
 });
 
 function buildMenu() {
   const history = (step) => () => {
-    const navigation = window?.webContents.navigationHistory;
+    const navigation = activeWindow()?.webContents.navigationHistory;
     if (step < 0 ? navigation?.canGoBack() : navigation?.canGoForward()) navigation[step < 0 ? 'goBack' : 'goForward']();
   };
   Menu.setApplicationMenu(Menu.buildFromTemplate([
@@ -208,7 +259,7 @@ function buildMenu() {
       submenu: [
         { label: 'Назад', accelerator: 'Alt+Left', click: history(-1) },
         { label: 'Вперёд', accelerator: 'Alt+Right', click: history(1) },
-        { label: 'Обновить страницу', accelerator: 'CmdOrCtrl+R', click: () => (isSite(window?.webContents.getURL(), SITE) ? window.webContents.reload() : loadSite()) },
+        { label: 'Обновить страницу', accelerator: 'CmdOrCtrl+R', click: () => { const item = activeWindow(); if (isSite(item?.webContents.getURL(), SITE)) item.webContents.reload(); else loadSite(); } },
         { type: 'separator' },
         { role: 'zoomIn', label: 'Крупнее', accelerator: 'CmdOrCtrl+=' },
         { role: 'zoomOut', label: 'Мельче' },

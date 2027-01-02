@@ -1,8 +1,11 @@
-/** Единственный мост между сайтом и приложением. Наружу выходят пять команд без параметров и подписка. */
+/**
+ * Единственный мост между сайтом и приложением. Наружу выходят пять команд без параметров и подписка.
+ * api 2: сайт может открыть дерево вторым окном через window.open('#/map').
+ */
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('whiteroomDesktop', {
-  api: 1,
+  api: 2,
   getState: () => ipcRenderer.invoke('desktop:state'),
   check: () => ipcRenderer.invoke('desktop:check'),
   download: () => ipcRenderer.invoke('desktop:download'),

@@ -14,6 +14,9 @@ export function siteOrigin(value) {
 
 export const isSite = (value, origin) => parse(value)?.origin === origin;
 
+/** Ключ второго окна: какие ветки дерева в нём открыты. Остальные страницы сайта второго окна не получают. */
+export const treeWindowKey = (value, origin) => (isSite(value, origin) && /^#\/map(\/[A-Z]+)?(?=$|\?)/.exec(new URL(value).hash)?.[0]) || null;
+
 /** В браузер пользователя уходят только обычные веб-ссылки: file:, ms-settings: и подобное могут запускать программы. */
 export const isExternal = (value, origin) => parse(value)?.protocol === 'https:' || isSite(value, origin);
 

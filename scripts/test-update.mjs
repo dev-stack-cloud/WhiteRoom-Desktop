@@ -120,6 +120,17 @@ try {
   const sound = await app.js(`await new Promise(r=>setTimeout(r,500));return [...document.querySelectorAll('input.switch')].map((item)=>item.checked).join()`);
   ok('версия видна в настройках', (await app.js(panel + 'return text')).includes(OLD));
 
+  const targets = async () => (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).filter((target) => target.type === 'page');
+  const openTree = () => app.js(`window.open('/#/map/M')`);
+  await openTree();
+  const tree = await until('второе окно', async () => (await targets()).find((target) => target.url.endsWith('/#/map/M')));
+  await openTree();
+  await wait(700);
+  ok('дерево открывается вторым окном, и только одним', (await targets()).length === 2);
+  await fetch(`http://127.0.0.1:${PORT}/json/close/${tree.id}`);
+  await until('второе окно закрыто', async () => (await targets()).length === 1);
+  ok('главное окно остаётся после закрытия дерева', await app.js('return true'));
+
   console.log('\nПодменённый файл обновления');
   corrupt = true;
   await app.js(panel + `button.click()`);
